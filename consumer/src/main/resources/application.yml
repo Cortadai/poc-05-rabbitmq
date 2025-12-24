@@ -1,0 +1,44 @@
+spring:
+  application:
+    name: rabbitmq-consumer
+
+  rabbitmq:
+    host: ${SPRING_RABBITMQ_HOST:localhost}
+    port: ${SPRING_RABBITMQ_PORT:5672}
+    username: ${SPRING_RABBITMQ_USERNAME:guest}
+    password: ${SPRING_RABBITMQ_PASSWORD:guest}
+    listener:
+      simple:
+        # No hacer requeue automático de mensajes rechazados
+        # (los mensajes irán al DLX → DLQ)
+        default-requeue-rejected: false
+
+server:
+  port: 8081
+
+# ==================== Configuración de Retry ====================
+rabbitmq:
+  retry:
+    # Número máximo de intentos (incluye el primer intento)
+    max-attempts: 3
+    # Intervalo inicial entre reintentos (ms)
+    initial-interval: 1000
+    # Multiplicador para backoff exponencial (1s → 2s → 4s)
+    multiplier: 2.0
+    # Intervalo máximo entre reintentos (ms)
+    max-interval: 10000
+
+# ==================== Simulación de Fallos ====================
+app:
+  # Porcentaje de fallos simulados (0-100)
+  # 0 = sin fallos (producción)
+  # 50 = 50% de mensajes fallan (testing)
+  # 100 = todos los mensajes fallan (probar DLQ)
+  simulate-failure-rate: 0
+
+# ==================== Logging ====================
+logging:
+  level:
+    root: INFO
+    com.example.rabbitmq: DEBUG
+    org.springframework.amqp: INFO
