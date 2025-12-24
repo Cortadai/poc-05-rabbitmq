@@ -1,12 +1,12 @@
-# POC RabbitMQ con Spring Boot
+# POC RabbitMQ con Spring Boot - Microservicios
 
 Proyecto de aprendizaje para RabbitMQ con Spring Boot siguiendo buenas prácticas enterprise.
 
 ## Fases implementadas
 
-- [x] **Fase 1**: Flujo básico Producer → RabbitMQ → Consumer
-- [x] **Fase 2**: Dead Letter Queue + Spring Retry con backoff exponencial
-- [ ] **Fase 3**: Separar en microservicios (producer/consumer)
+- [x] **Fase 1**: Flujo básico Producer → RabbitMQ → Consumer (rama `master`)
+- [x] **Fase 2**: Dead Letter Queue + Spring Retry con backoff exponencial (rama `fase-2-dlq-retry`)
+- [x] **Fase 3**: Separar en microservicios (producer/consumer) (rama `fase-3-microservices`)
 - [ ] **Fase 4**: Múltiples consumers (escalado horizontal)
 - [ ] **Fase 5**: Exchanges y routing avanzado
 
@@ -16,178 +16,230 @@ Proyecto de aprendizaje para RabbitMQ con Spring Boot siguiendo buenas práctica
 - Maven 3.9+
 - Docker Desktop
 
+## Estructura del Proyecto (Fase 3)
+
+```
+demo/
+├── pom.xml                     ← POM padre (multi-módulo)
+├── docker-compose.yml          ← RabbitMQ + Producer + Consumer
+├── common/                     ← Módulo compartido (DTOs, constantes)
+│   ├── pom.xml
+│   └── src/main/java/.../common/
+│       ├── dto/Tarea.java
+│       └── config/RabbitConstants.java
+├── producer/                   ← Microservicio Producer (puerto 8080)
+│   ├── pom.xml
+│   ├── Dockerfile
+│   └── src/main/java/.../producer/
+│       ├── ProducerApplication.java
+│       ├── config/RabbitConfig.java
+│       ├── controller/TareaController.java
+│       └── publisher/TareaPublisher.java
+└── consumer/                   ← Microservicio Consumer (puerto 8081)
+    ├── pom.xml
+    ├── Dockerfile
+    └── src/main/java/.../consumer/
+        ├── ConsumerApplication.java
+        ├── config/RabbitConfig.java
+        └── listener/
+            ├── TareaListener.java
+            └── DlqListener.java
+```
+
+---
+
 ## Quick Start
 
-### 1. Levantar RabbitMQ
+### Opción 1: Ejecución local (desarrollo)
+
+#### 1. Levantar RabbitMQ
 
 ```bash
-docker compose up -d
+docker compose up -d rabbitmq
 ```
 
 Verifica que está corriendo:
 - Management UI: http://localhost:15672 (guest/guest)
 
-### 2. Compilar el proyecto
+#### 2. Compilar el proyecto
 
 ```bash
-mvn clean compile
+mvn clean install -DskipTests
 ```
 
-### 3. Ejecutar la aplicación
+#### 3. Ejecutar Producer (Terminal 1)
 
 ```bash
+cd producer
 mvn spring-boot:run
 ```
 
-### 4. Probar el endpoint
+#### 4. Ejecutar Consumer (Terminal 2)
 
 ```bash
-# Crear una tarea
+cd consumer
+mvn spring-boot:run
+```
+
+#### 5. Probar el endpoint
+
+```bash
 curl -X POST http://localhost:8080/api/v1/tareas \
   -H "Content-Type: application/json" \
   -d '{"descripcion": "Mi primera tarea"}'
-
-# Respuesta esperada:
-# {"id":"uuid-generado","mensaje":"Tarea encolada para procesamiento"}
 ```
 
 ---
 
-## Fase 2: DLQ y Retry
+### Opción 2: Docker Compose (todo containerizado)
 
-### Conceptos
+#### 1. Compilar los módulos
 
-**Dead Letter Queue (DLQ)**
-Cola "cementerio" donde van los mensajes que no se pudieron procesar tras N reintentos.
-
-**Exponential Backoff**
-```
-Intento 1 → falla → espera 1s
-Intento 2 → falla → espera 2s
-Intento 3 → falla → espera 4s → DLQ
+```bash
+mvn clean package -DskipTests
 ```
 
-### Probar el DLQ
+#### 2. Levantar todo el stack
 
-1. **Activar fallos simulados** - Edita `application.yml`:
+```bash
+docker compose up --build
+```
+
+#### 3. Probar
+
+```bash
+curl -X POST http://localhost:8080/api/v1/tareas \
+  -H "Content-Type: application/json" \
+  -d '{"descripcion": "Tarea desde Docker"}'
+```
+
+---
+
+## Lo que demuestra la Fase 3
+
+| Prueba | Qué demuestra |
+|--------|---------------|
+| Arrancar solo Producer, enviar mensajes | Mensajes esperan en cola |
+| Arrancar Consumer después | Procesa mensajes pendientes |
+| Tirar Consumer mientras Producer envía | Producer no se entera, sigue funcionando |
+| Levantar Consumer de nuevo | No se perdió nada |
+
+### Probar desacoplamiento
+
+```bash
+# Terminal 1: Solo Producer
+cd producer && mvn spring-boot:run
+
+# Enviar mensajes (Consumer no está corriendo)
+curl -X POST http://localhost:8080/api/v1/tareas \
+  -H "Content-Type: application/json" \
+  -d '{"descripcion": "Mensaje 1"}'
+
+curl -X POST http://localhost:8080/api/v1/tareas \
+  -H "Content-Type: application/json" \
+  -d '{"descripcion": "Mensaje 2"}'
+
+# Ver mensajes en cola: http://localhost:15672 → Queues → tareas.queue
+
+# Terminal 2: Arrancar Consumer (procesará los mensajes pendientes)
+cd consumer && mvn spring-boot:run
+```
+
+---
+
+## Probar DLQ (Dead Letter Queue)
+
+1. Edita `consumer/src/main/resources/application.yml`:
    ```yaml
    app:
      simulate-failure-rate: 100  # 100% de fallos
    ```
 
-2. **Reiniciar la aplicación**
+2. Reinicia el consumer
 
-3. **Enviar una tarea**:
+3. Envía una tarea:
    ```bash
    curl -X POST http://localhost:8080/api/v1/tareas \
      -H "Content-Type: application/json" \
      -d '{"descripcion": "Tarea que fallará"}'
    ```
 
-4. **Observar en logs**:
-   ```
-   >>> Recibida tarea: xxx
-   !!! Simulando fallo para tarea: xxx
-   (espera 1s)
-   >>> Recibida tarea: xxx
-   !!! Simulando fallo para tarea: xxx
-   (espera 2s)
-   >>> Recibida tarea: xxx
-   !!! Simulando fallo para tarea: xxx
-   ========================================
-   MENSAJE EN DLQ (Dead Letter Queue)
-   ========================================
-   ```
+4. Observa en los logs del consumer:
+   - 3 intentos con backoff exponencial (1s → 2s → 4s)
+   - Mensaje enviado a DLQ
 
-5. **Ver en RabbitMQ UI**:
-   - http://localhost:15672 → Queues
-   - Verás `tareas.queue` y `tareas.queue.dlq`
-   - El mensaje estará en la DLQ
-
-### Configuración de Retry
-
-En `application.yml`:
-```yaml
-rabbitmq:
-  retry:
-    max-attempts: 3        # Número de intentos
-    initial-interval: 1000 # 1 segundo inicial
-    multiplier: 2.0        # Duplicar cada vez
-    max-interval: 10000    # Máximo 10 segundos
-```
+5. Ver la DLQ: http://localhost:15672 → Queues → `tareas.queue.dlq`
 
 ---
-
-## Estructura del proyecto
-
-```
-src/
-├── main/java/com/example/rabbitmq/
-│   ├── RabbitMqPocApplication.java
-│   ├── config/
-│   │   └── RabbitConfig.java         # DLQ, DLX, RetryTemplate
-│   ├── controller/
-│   │   └── TareaController.java
-│   ├── dto/
-│   │   └── Tarea.java
-│   ├── publisher/
-│   │   └── TareaPublisher.java
-│   └── consumer/
-│       ├── TareaConsumer.java        # Con simulación de fallos
-│       └── DlqConsumer.java          # Procesa mensajes fallidos
-└── test/java/com/example/rabbitmq/
-    ├── integration/
-    │   ├── AbstractIntegrationTest.java
-    │   ├── TareaFlowIntegrationTest.java
-    │   ├── RabbitMQConnectionTest.java
-    │   └── RetryAndDlqIntegrationTest.java  # Tests de DLQ
-    └── unit/
-        └── TareaTest.java
-```
 
 ## Tests
 
 ```bash
-# Ejecutar todos los tests
-mvn test
+# Compilar y ejecutar todos los tests
+mvn clean test
 
-# Solo tests unitarios
-mvn test -Dtest="TareaTest"
+# Solo tests del producer
+mvn test -pl producer
 
-# Solo tests de integración (requiere Docker)
-mvn test -Dtest="*IntegrationTest"
-
-# Test específico de DLQ
-mvn test -Dtest="RetryAndDlqIntegrationTest"
+# Solo tests del consumer
+mvn test -pl consumer
 ```
+
+---
+
+## Puertos
+
+| Puerto | Servicio |
+|--------|----------|
+| 5672 | RabbitMQ AMQP |
+| 15672 | RabbitMQ Management UI |
+| 8080 | Producer (API REST) |
+| 8081 | Consumer |
+
+---
+
+## Ramas Git
+
+| Rama | Contenido |
+|------|-----------|
+| `master` | Fase 1 - Flujo básico monolítico |
+| `fase-2-dlq-retry` | Fase 2 - DLQ + Spring Retry |
+| `fase-3-microservices` | Fase 3 - Microservicios (actual) |
+
+Para ver una fase anterior:
+```bash
+git checkout master           # Fase 1
+git checkout fase-2-dlq-retry # Fase 2
+```
+
+---
 
 ## Troubleshooting
 
 ### Error: Connection refused to localhost:5672
 
-RabbitMQ no está corriendo. Ejecuta:
+RabbitMQ no está corriendo:
 ```bash
-docker compose up -d
+docker compose up -d rabbitmq
 docker compose logs rabbitmq
 ```
 
-### La cola no existe o tiene argumentos diferentes
+### La cola tiene argumentos diferentes
 
-Si cambiaste la configuración de la cola, borra la cola antigua:
+Si cambiaste la configuración de la cola, elimínala:
 1. http://localhost:15672 → Queues
 2. Click en `tareas.queue` → Delete
 
-O borra todo y reinicia:
+O reinicia todo:
 ```bash
 docker compose down -v
 docker compose up -d
 ```
 
-### Ver logs de retry
+### El consumer no procesa mensajes
 
-Añade en `application.yml`:
-```yaml
-logging:
-  level:
-    org.springframework.retry: DEBUG
+Verifica que esté conectado:
+```bash
+# Logs del consumer
+docker compose logs -f consumer
 ```
