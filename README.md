@@ -2,9 +2,13 @@
 
 Proyecto de aprendizaje para RabbitMQ con Spring Boot siguiendo buenas prácticas enterprise.
 
-## Fase 1: Mínimo Viable
+## Fases implementadas
 
-Flujo básico: `POST /api/v1/tareas` → RabbitMQ → Consumer (log)
+- [x] **Fase 1**: Flujo básico Producer → RabbitMQ → Consumer
+- [x] **Fase 2**: Dead Letter Queue + Spring Retry con backoff exponencial
+- [ ] **Fase 3**: Separar en microservicios (producer/consumer)
+- [ ] **Fase 4**: Múltiples consumers (escalado horizontal)
+- [ ] **Fase 5**: Exchanges y routing avanzado
 
 ## Requisitos
 
@@ -47,20 +51,99 @@ curl -X POST http://localhost:8080/api/v1/tareas \
 # {"id":"uuid-generado","mensaje":"Tarea encolada para procesamiento"}
 ```
 
-### 5. Verificar en logs
+---
 
-Deberías ver en la consola:
+## Fase 2: DLQ y Retry
+
+### Conceptos
+
+**Dead Letter Queue (DLQ)**
+Cola "cementerio" donde van los mensajes que no se pudieron procesar tras N reintentos.
+
+**Exponential Backoff**
 ```
->>> Recibida tarea: uuid - Mi primera tarea
-<<< Tarea procesada exitosamente: uuid
+Intento 1 → falla → espera 1s
+Intento 2 → falla → espera 2s
+Intento 3 → falla → espera 4s → DLQ
 ```
 
-### 6. Ver en RabbitMQ Management UI
+### Probar el DLQ
 
-1. Abre http://localhost:15672
-2. Login: guest / guest
-3. Ve a la pestaña "Queues"
-4. Deberías ver la cola `tareas.queue`
+1. **Activar fallos simulados** - Edita `application.yml`:
+   ```yaml
+   app:
+     simulate-failure-rate: 100  # 100% de fallos
+   ```
+
+2. **Reiniciar la aplicación**
+
+3. **Enviar una tarea**:
+   ```bash
+   curl -X POST http://localhost:8080/api/v1/tareas \
+     -H "Content-Type: application/json" \
+     -d '{"descripcion": "Tarea que fallará"}'
+   ```
+
+4. **Observar en logs**:
+   ```
+   >>> Recibida tarea: xxx
+   !!! Simulando fallo para tarea: xxx
+   (espera 1s)
+   >>> Recibida tarea: xxx
+   !!! Simulando fallo para tarea: xxx
+   (espera 2s)
+   >>> Recibida tarea: xxx
+   !!! Simulando fallo para tarea: xxx
+   ========================================
+   MENSAJE EN DLQ (Dead Letter Queue)
+   ========================================
+   ```
+
+5. **Ver en RabbitMQ UI**:
+   - http://localhost:15672 → Queues
+   - Verás `tareas.queue` y `tareas.queue.dlq`
+   - El mensaje estará en la DLQ
+
+### Configuración de Retry
+
+En `application.yml`:
+```yaml
+rabbitmq:
+  retry:
+    max-attempts: 3        # Número de intentos
+    initial-interval: 1000 # 1 segundo inicial
+    multiplier: 2.0        # Duplicar cada vez
+    max-interval: 10000    # Máximo 10 segundos
+```
+
+---
+
+## Estructura del proyecto
+
+```
+src/
+├── main/java/com/example/rabbitmq/
+│   ├── RabbitMqPocApplication.java
+│   ├── config/
+│   │   └── RabbitConfig.java         # DLQ, DLX, RetryTemplate
+│   ├── controller/
+│   │   └── TareaController.java
+│   ├── dto/
+│   │   └── Tarea.java
+│   ├── publisher/
+│   │   └── TareaPublisher.java
+│   └── consumer/
+│       ├── TareaConsumer.java        # Con simulación de fallos
+│       └── DlqConsumer.java          # Procesa mensajes fallidos
+└── test/java/com/example/rabbitmq/
+    ├── integration/
+    │   ├── AbstractIntegrationTest.java
+    │   ├── TareaFlowIntegrationTest.java
+    │   ├── RabbitMQConnectionTest.java
+    │   └── RetryAndDlqIntegrationTest.java  # Tests de DLQ
+    └── unit/
+        └── TareaTest.java
+```
 
 ## Tests
 
@@ -69,41 +152,14 @@ Deberías ver en la consola:
 mvn test
 
 # Solo tests unitarios
-mvn test -Dtest="**/unit/*"
+mvn test -Dtest="TareaTest"
 
 # Solo tests de integración (requiere Docker)
-mvn test -Dtest="**/integration/*"
+mvn test -Dtest="*IntegrationTest"
+
+# Test específico de DLQ
+mvn test -Dtest="RetryAndDlqIntegrationTest"
 ```
-
-## Estructura del proyecto
-
-```
-src/
-├── main/java/com/example/rabbitmq/
-│   ├── RabbitMqPocApplication.java   # Punto de entrada
-│   ├── config/
-│   │   └── RabbitConfig.java         # Configuración RabbitMQ
-│   ├── controller/
-│   │   └── TareaController.java      # REST API
-│   ├── dto/
-│   │   └── Tarea.java                # Modelo de datos
-│   ├── publisher/
-│   │   └── TareaPublisher.java       # Envía mensajes
-│   └── consumer/
-│       └── TareaConsumer.java        # Recibe mensajes
-└── test/java/com/example/rabbitmq/
-    ├── integration/                   # Tests con RabbitMQ real
-    └── unit/                          # Tests unitarios
-```
-
-## Criterios de éxito Fase 1
-
-- [x] RabbitMQ levanta con `docker compose up -d`
-- [ ] La aplicación arranca sin errores
-- [ ] `POST /api/v1/tareas` devuelve `202 Accepted` con ID
-- [ ] El consumer loguea el mensaje recibido
-- [ ] La cola es visible en RabbitMQ Management UI
-- [ ] Tests pasan
 
 ## Troubleshooting
 
@@ -115,14 +171,23 @@ docker compose up -d
 docker compose logs rabbitmq
 ```
 
-### Error: Docker no está instalado
+### La cola no existe o tiene argumentos diferentes
 
-Los tests de integración requieren Docker para Testcontainers.
-Instala Docker Desktop desde: https://www.docker.com/products/docker-desktop
+Si cambiaste la configuración de la cola, borra la cola antigua:
+1. http://localhost:15672 → Queues
+2. Click en `tareas.queue` → Delete
 
-## Próximas fases
+O borra todo y reinicia:
+```bash
+docker compose down -v
+docker compose up -d
+```
 
-- **Fase 2**: Dead Letter Queue + Retry con backoff
-- **Fase 3**: Separar en microservicios (producer/consumer)
-- **Fase 4**: Múltiples consumers (escalado horizontal)
-- **Fase 5**: Exchanges y routing avanzado
+### Ver logs de retry
+
+Añade en `application.yml`:
+```yaml
+logging:
+  level:
+    org.springframework.retry: DEBUG
+```
