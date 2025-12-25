@@ -42,5 +42,19 @@ services:
     deploy:
       replicas: 1
 
+# Fase 5: Topic Exchange y Routing
+# ---------------------------------
+# Este mismo consumer ahora incluye múltiples listeners:
+# - TareaListener: procesa tareas de la cola principal
+# - NotificacionesListener: recibe tarea.* (todos los eventos)
+# - AuditListener: recibe tarea.# (log completo)
+# - MetricasListener: recibe tarea.completada y tarea.fallida
+#
+# Ver las colas en: http://localhost:15672 → Queues
+# - tareas.queue (principal)
+# - notificaciones.queue
+# - audit.queue
+# - metricas.queue
+
 volumes:
   rabbitmq_data:

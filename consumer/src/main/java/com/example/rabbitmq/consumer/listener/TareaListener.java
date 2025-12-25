@@ -2,9 +2,12 @@ package com.example.rabbitmq.consumer.listener;
 
 import com.example.rabbitmq.common.config.RabbitConstants;
 import com.example.rabbitmq.common.dto.Tarea;
+import com.example.rabbitmq.common.dto.TareaEvent;
 import jakarta.annotation.PostConstruct;
+import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -13,13 +16,19 @@ import java.util.Random;
 /**
  * Listener que procesa las tareas recibidas de la cola de RabbitMQ.
  *
- * Fase 4: Soporta múltiples instancias (Competing Consumers pattern).
- * Cada instancia tiene un ID único para identificar quién procesa cada mensaje.
+ * Fase 5: Publica eventos al Topic Exchange durante el procesamiento.
+ *
+ * Eventos publicados:
+ * - PROCESANDO: cuando inicia el procesamiento
+ * - COMPLETADA: cuando termina exitosamente
+ * - FALLIDA: cuando falla (antes de ir a DLQ)
  */
 @Component
+@RequiredArgsConstructor
 @Slf4j
 public class TareaListener {
 
+    private final RabbitTemplate rabbitTemplate;
     private final Random random = new Random();
 
     /**
@@ -55,17 +64,51 @@ public class TareaListener {
     public void consume(Tarea tarea) {
         log.info("[{}] >>> Recibida tarea: {} - {}", instanceId, tarea.id(), tarea.descripcion());
 
-        // Simular fallo si está configurado
-        if (shouldSimulateFailure()) {
-            log.warn("[{}] !!! Simulando fallo para tarea: {} (failureRate={}%)",
-                    instanceId, tarea.id(), failureRate);
-            throw new RuntimeException("Fallo simulado para testing - tarea: " + tarea.id());
+        // Publicar evento PROCESANDO
+        publishEvent(TareaEvent.procesando(tarea, instanceId));
+
+        try {
+            // Simular fallo si está configurado
+            if (shouldSimulateFailure()) {
+                log.warn("[{}] !!! Simulando fallo para tarea: {} (failureRate={}%)",
+                        instanceId, tarea.id(), failureRate);
+
+                // Publicar evento FALLIDA
+                publishEvent(TareaEvent.fallida(tarea, "Fallo simulado para testing"));
+
+                throw new RuntimeException("Fallo simulado para testing - tarea: " + tarea.id());
+            }
+
+            // Procesamiento normal
+            procesarTarea(tarea);
+
+            // Publicar evento COMPLETADA
+            publishEvent(TareaEvent.completada(tarea, instanceId));
+
+            log.info("[{}] <<< Tarea procesada exitosamente: {}", instanceId, tarea.id());
+
+        } catch (RuntimeException e) {
+            // Si no es fallo simulado, publicar evento FALLIDA
+            if (!e.getMessage().contains("Fallo simulado")) {
+                publishEvent(TareaEvent.fallida(tarea, e.getMessage()));
+            }
+            throw e;
         }
+    }
 
-        // Procesamiento normal
-        procesarTarea(tarea);
+    /**
+     * Publica un evento al Topic Exchange.
+     */
+    private void publishEvent(TareaEvent event) {
+        String routingKey = event.getRoutingKey();
+        log.debug("[{}] Publicando evento [{}] con routing key: {}",
+                instanceId, event.evento(), routingKey);
 
-        log.info("[{}] <<< Tarea procesada exitosamente: {}", instanceId, tarea.id());
+        rabbitTemplate.convertAndSend(
+                RabbitConstants.TAREAS_EVENTS_EXCHANGE,
+                routingKey,
+                event
+        );
     }
 
     /**
