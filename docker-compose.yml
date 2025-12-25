@@ -29,9 +29,8 @@ services:
 
   consumer:
     build: ./consumer
-    container_name: consumer
-    ports:
-      - "8081:8081"
+    # Sin container_name para permitir múltiples instancias
+    # Sin ports porque los consumers no necesitan exponer puertos
     environment:
       SPRING_RABBITMQ_HOST: rabbitmq
       # Para probar DLQ, descomentar:
@@ -39,6 +38,9 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+    # Escalar con: docker compose up -d --scale consumer=3
+    deploy:
+      replicas: 1
 
 volumes:
   rabbitmq_data:
