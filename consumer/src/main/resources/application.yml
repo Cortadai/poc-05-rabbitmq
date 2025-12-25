@@ -12,9 +12,15 @@ spring:
         # No hacer requeue automático de mensajes rechazados
         # (los mensajes irán al DLX → DLQ)
         default-requeue-rejected: false
+        # ==================== Configuración de Escalado (Fase 4) ====================
+        # Prefetch: cuántos mensajes puede tener un consumer "en vuelo" sin ACK
+        # prefetch=1: distribución muy justa (round-robin estricto)
+        # prefetch=10-50: balance entre justicia y throughput
+        # prefetch=100+: máximo throughput, distribución desigual
+        prefetch: ${RABBITMQ_PREFETCH:1}
 
 server:
-  port: 8081
+  port: ${SERVER_PORT:8081}
 
 # ==================== Configuración de Retry ====================
 rabbitmq:
@@ -28,8 +34,11 @@ rabbitmq:
     # Intervalo máximo entre reintentos (ms)
     max-interval: 10000
 
-# ==================== Simulación de Fallos ====================
+# ==================== Configuración de Instancia (Fase 4) ====================
 app:
+  # Identificador único de esta instancia del consumer
+  # En Docker, HOSTNAME es el ID del contenedor
+  instance-id: ${HOSTNAME:local}
   # Porcentaje de fallos simulados (0-100)
   # 0 = sin fallos (producción)
   # 50 = 50% de mensajes fallan (testing)
