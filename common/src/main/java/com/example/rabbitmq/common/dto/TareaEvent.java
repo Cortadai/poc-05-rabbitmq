@@ -1,5 +1,6 @@
 package com.example.rabbitmq.common.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import java.time.Instant;
 
 /**
@@ -84,7 +85,9 @@ public record TareaEvent(
 
     /**
      * Obtiene la routing key correspondiente a este evento.
+     * @JsonIgnore evita que Jackson serialice este método como propiedad JSON.
      */
+    @JsonIgnore
     public String getRoutingKey() {
         return switch (evento) {
             case CREADA -> "tarea.creada";
